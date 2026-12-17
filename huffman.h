@@ -40,30 +40,31 @@
  *   成功返回 HUF_OK；文件/内存失败返回 HUF_EIO。
  * 
  */
+
 #ifndef HUFFMAN_H
 #define HUFFMAN_H
 
 #define SYM_CNT 256
 
-#define HUF_OK       0
-#define HUF_EINVAL  (-1)   /* 参数无效：空指针 */
-#define HUF_ENOSYM  (-2)   /* 全零频率：无可编码符号，调用方走 STORED */
-#define HUF_EIO     (-3)   /* 文件打开/读写失败，或内存分配失败（huf_compress 用） */
+#define HUF_OK 0
+#define HUF_EINVAL (-1)   /* 参数无效：空指针 */
+#define HUF_ENOSYM (-2)   /* 全零频率：无可编码符号，调用方走 STORED */
+#define HUF_EIO (-3)   /* 文件打开/读写失败，或内存分配失败（huf_compress 用） */
 
-typedef struct {
+typedef struct{
     unsigned long long freq;
     int left;
     int right;
     int min_sym;
-} HNode;
+}HNode;
 
-typedef struct {
+typedef struct{
     HNode nodes[2 * SYM_CNT];
     int   n;
     int   root;
     unsigned char code[SYM_CNT][32];
     int   code_len[SYM_CNT];
-} HufTree;
+}HufTree;
 
 int huf_build(const unsigned long long freq[SYM_CNT], HufTree *t);
 int huf_gen_codes(HufTree *t);

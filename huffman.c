@@ -247,7 +247,7 @@ static void put_u16le(FILE *fp, unsigned int v)
     }
 }
 
-static void put_varint(FILE *fp, unsigned int v)
+static void put_varint(FILE *fp, unsigned long long v)
 {
     while(v >= 128){
         fputc((v & 0x7F) | 0x80, fp);
@@ -266,7 +266,7 @@ int huf_compress(const char *src, const char *dst)
         return HUF_EINVAL;
     }
 
-    buf = read_all(src, &len);
+    buf = read_all(src, &len);      // NOTE：等待分块统计，这里删！！
     if(buf == NULL){
         return HUF_EIO;
     }
