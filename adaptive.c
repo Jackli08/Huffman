@@ -1,5 +1,6 @@
 #include "adaptive.h"
 #include "bitio.h"
+#include<string.h>
 
 static void swap(int *a, int *b)
 {
@@ -184,4 +185,140 @@ static void ahuf_put_symbol(ADTree *t, int sym, BitWriter *bw)
         }
         ahuf_split(t, sym);
     }
+}
+
+static unsigned long long read_u64le(const unsigned char *p)
+{
+    unsigned long long v = 0;
+
+    for(int i=7; i>=0; i--){
+        v = (v << 8) | ((unsigned long long)p[i]);
+    }
+
+    return v;
+}
+
+static int ahuf_get_symbol(ADTree *t, BitReader *br)
+{
+    int node = t->root;
+
+    while(t->nodes[node].left != -1){
+        int b = br_get_bit(br);
+        
+        if(b == BIO_EOF){
+            if(br_error(br)){
+                return HUF_EIO;
+            }
+            else{
+                return HUF_EINVAL;
+            }
+        }
+        if(b == 0){
+            node = t->nodes[node].left;
+        }
+        else{
+            node = t->nodes[node].right;
+        }
+    }
+    if(t->nodes[node].sym != -1){
+        int sym = t->nodes[node].sym;
+        
+        ahuf_update(t, node);
+
+        return sym;
+    }
+    else{
+        int sym = 0;
+        
+        for(int i=0; i<8; i++){
+            int b = br_get_bit(br);
+            
+            if(b == BIO_EOF){
+                if(br_error(br)){
+                    return HUF_EIO;
+                }
+                else{
+                    return HUF_EINVAL;
+                }
+            }
+            sym = (sym << 1) | b;
+        }
+        ahuf_split(t, sym);
+
+        return sym;
+    }
+}
+
+int ahuf_decompress(const char *src, const char *dst)
+{
+    if(!src || !dst || strcmp(src, dst) == 0){
+        return HUF_EINVAL;
+    }
+
+    FILE *in = fopen(src, "rb");
+
+    if(in == NULL){
+        return HUF_EIO;
+    }
+
+    unsigned char hdr[16];
+
+    if(fread(hdr, 1, sizeof(hdr), in) < (size_t)16){
+        int err = ferror(in);
+        fclose(in);
+        if(err){
+            return HUF_EIO;
+        }
+        else{
+            return HUF_EINVAL;
+        }
+    }
+    if(hdr[0] == 'H' && hdr[1] == 'F' && hdr[2] == 0x01 && hdr[3] == 0x02){
+        (void)0;
+    }
+    else{
+        fclose(in);
+        return HUF_EINVAL;
+    }
+    
+    unsigned long long orig_size = read_u64le(hdr + 4);     // 缺 crc 校验
+    FILE *out = fopen(dst, "wb");
+
+    if(out == NULL){
+        fclose(in);
+        return HUF_EIO;
+    }
+
+    ADTree t;
+    BitReader br;
+
+    ahuf_init(&t);
+    br_init(&br, in);
+    for(unsigned long long i=0; i<orig_size; i++){
+        int sym = ahuf_get_symbol(&t, &br);
+        if(sym < 0){
+            fclose(out);
+            fclose(in);
+            remove(dst);
+            return sym;
+        }
+        if(fputc(sym, out) == EOF){
+            fclose(out);
+            fclose(in);
+            remove(dst);
+            return HUF_EIO;
+        }
+    }
+
+    int rc = HUF_OK;
+
+    if(ferror(in) != 0){
+        rc = HUF_EIO;
+    }
+    if(ferror(out) != 0){
+        rc = HUF_EIO;
+    }
+    fclose(in);
+    fclose(out);
+    return rc;
 }
