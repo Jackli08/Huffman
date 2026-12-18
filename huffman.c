@@ -1,6 +1,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include "huffman.h"
+#include "bitio.h"
 
 static int huf_less(int a, int b, const HufTree *t)  // 若 a < b 则返回 1
 {
