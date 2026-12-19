@@ -322,3 +322,100 @@ int ahuf_decompress(const char *src, const char *dst)
     fclose(out);
     return rc;
 }
+
+static void write_u64le(unsigned char *p, unsigned long long v)
+{
+    for(int i=0; i<8; i++){
+        p[i] = v & 0xFF;
+        v >>= 8;
+    }
+}
+
+int ahuf_compress(const char *src, const char *dst)
+{
+    if(!src || !dst || strcmp(src, dst) == 0){
+        return HUF_EINVAL;
+    }
+
+    FILE *in = fopen(src, "rb");
+
+    if(in == NULL){
+        return HUF_EIO;
+    }
+
+    FILE *out = fopen(dst, "wb");
+
+    if(out == NULL){
+        fclose(in);
+        return HUF_EIO;
+    }
+
+    unsigned char zero[16] = {0};
+
+    if(fwrite(zero, 1, 16, out) != (size_t)16){
+        fclose(out);
+        fclose(in);
+        remove(dst);
+        return HUF_EIO;
+    }
+    
+    ADTree t;
+    BitWriter bw;
+    unsigned char buf[8192];
+    size_t got;
+    unsigned long long total = 0;
+    
+    ahuf_init(&t);
+    bw_init(&bw, out);
+    while((got = fread(buf, 1, sizeof(buf), in)) > 0){
+        for(size_t i=0; i<got; i++){
+            ahuf_put_symbol(&t, buf[i], &bw);
+        }
+        total += (unsigned long long)got;
+    }
+    if(ferror(in) != 0){
+        fclose(out);
+        fclose(in);
+        remove(dst);
+        return HUF_EIO;    
+    }
+    if(bw_finish(&bw) != BIO_OK){
+        fclose(out);
+        fclose(in);
+        remove(dst);
+        return HUF_EIO;
+    }
+    
+    unsigned char hdr[16];
+    int rc = HUF_OK;
+    
+    hdr[0] = 'H' ; hdr[1] = 'F';
+    hdr[2] = 0x01 ; hdr[3] = 0x02;
+    write_u64le(hdr + 4, total);
+    for(int i=12; i<16; i++){
+        hdr[i] = 0;     // 占位，等待 crc
+    }
+    if(fseek(out, 0, SEEK_SET) != 0){
+        fclose(out);
+        fclose(in);
+        remove(dst);
+        return HUF_EIO;
+    }
+    if(fwrite(hdr, 1, 16, out) != 16){
+        fclose(out);
+        fclose(in);
+        remove(dst);
+        return HUF_EIO;    
+    }
+    if(ferror(out) != 0){
+        rc = HUF_EIO;
+    }
+    if(fclose(out) != 0){
+        rc = HUF_EIO;
+    }
+    fclose(in);
+    if(rc != HUF_OK){
+        remove(dst);
+    }
+    return rc;
+}
