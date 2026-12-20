@@ -4,6 +4,7 @@
 #include "decode.h"
 #include "huffman.h"
 #include "bitio.h"
+#include "adaptive.h"
 
 typedef struct {
     unsigned char flags;
@@ -241,7 +242,7 @@ int huf_decompress(const char *src, const char *dst)
 
     if (hdr[0] != 'H' || hdr[1] != 'F' ||
         hdr[2] != 0x01 ||
-        (hdr[3] != 0x00 && hdr[3] != 0x01)) {
+        (hdr[3] != 0x00 && hdr[3] != 0x01 && hdr[3] != 0x02)) {
         rc = DEC_EBADFMT;
         goto done;
     }
@@ -253,6 +254,18 @@ int huf_decompress(const char *src, const char *dst)
     /*
      * TODO: CRC 校验等 C 的 crc32 模块到位后接入。
      */
+
+    if (h.flags == 0x02) {
+        int arc;
+
+        fclose(in);
+        in = NULL;
+
+        arc = ahuf_decompress(src, dst);
+        rc = (arc == HUF_OK) ? DEC_OK :
+             (arc == HUF_EIO ? DEC_EIO : DEC_EBADFMT);
+        goto done;
+    }
 
     if (h.flags == 0x01) {
         out = fopen(dst, "wb");
