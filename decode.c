@@ -5,6 +5,7 @@
 #include "huffman.h"
 #include "bitio.h"
 #include "adaptive.h"
+#include "md5.h"
 
 typedef struct {
     unsigned char flags;
@@ -214,21 +215,68 @@ static int decode_tree(BitReader *br,
     return DEC_OK;
 }
 
-int huf_decompress(const char *src, const char *dst)
+static unsigned long dec_tmp_seq = 0;
+#define DEC_TMP_PATH_MAX 1024u
+
+static int make_temp_path(const char *dst, char *out, size_t cap)
+{
+    int n;
+
+    if (dst == NULL || out == NULL) {
+        return DEC_EINVAL;
+    }
+
+    dec_tmp_seq++;
+    n = snprintf(out, cap, "%s.%lu.tmp", dst, dec_tmp_seq);
+    if (n < 0 || (size_t)n >= cap) {
+        return DEC_EINVAL;
+    }
+    return DEC_OK;
+}
+
+static int read_tail_md5(FILE *fp, unsigned char md5[16])
+{
+    long end;
+
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        return DEC_EIO;
+    }
+    end = ftell(fp);
+    if (end < 32) {
+        return DEC_EBADFMT;
+    }
+    if (fseek(fp, -16L, SEEK_END) != 0) {
+        return DEC_EIO;
+    }
+    if (fread(md5, 1, 16, fp) != 16) {
+        return ferror(fp) ? DEC_EIO : DEC_EBADFMT;
+    }
+    if (fseek(fp, 16L, SEEK_SET) != 0) {
+        return DEC_EIO;
+    }
+    return DEC_OK;
+}
+
+static int commit_output(const char *tmp, const char *dst)
+{
+    (void)remove(dst);
+    if (rename(tmp, dst) != 0) {
+        return DEC_EIO;
+    }
+    return DEC_OK;
+}
+
+static int huf_decompress_body(const char *src, const char *dst)
 {
     FILE *in = NULL;
     FILE *out = NULL;
     unsigned char hdr[16];
+    unsigned char expected_md5[16];
+    unsigned char actual_md5[16];
     HufHeader h;
+    char tmp[DEC_TMP_PATH_MAX];
     int rc = DEC_OK;
-    int out_created = 0;
-
-    if (src == NULL || dst == NULL) {
-        return DEC_EINVAL;
-    }
-    if (strcmp(src, dst) == 0) {
-        return DEC_EINVAL;
-    }
+    int tmp_created = 0;
 
     in = fopen(src, "rb");
     if (in == NULL) {
@@ -251,9 +299,10 @@ int huf_decompress(const char *src, const char *dst)
     h.orig_size = read_u64le(hdr + 4);
     h.crc = read_u32le(hdr + 12);
 
-    /*
-     * TODO: CRC 校验等 C 的 crc32 模块到位后接入。
-     */
+    rc = read_tail_md5(in, expected_md5);
+    if (rc != DEC_OK) {
+        goto done;
+    }
 
     if (h.flags == 0x02) {
         int arc;
@@ -261,19 +310,30 @@ int huf_decompress(const char *src, const char *dst)
         fclose(in);
         in = NULL;
 
-        arc = ahuf_decompress(src, dst);
+        rc = make_temp_path(dst, tmp, sizeof(tmp));
+        if (rc != DEC_OK) {
+            goto done;
+        }
+        tmp_created = 1;
+
+        arc = ahuf_decompress(src, tmp);
         rc = (arc == HUF_OK) ? DEC_OK :
              (arc == HUF_EIO ? DEC_EIO : DEC_EBADFMT);
-        goto done;
-    }
+        if (rc != DEC_OK) {
+            goto done;
+        }
+    } else if (h.flags == 0x01) {
+        rc = make_temp_path(dst, tmp, sizeof(tmp));
+        if (rc != DEC_OK) {
+            goto done;
+        }
+        tmp_created = 1;
 
-    if (h.flags == 0x01) {
-        out = fopen(dst, "wb");
+        out = fopen(tmp, "wb");
         if (out == NULL) {
             rc = DEC_EIO;
             goto done;
         }
-        out_created = 1;
 
         rc = copy_stored(in, out, h.orig_size);
         if (rc != DEC_OK) {
@@ -299,12 +359,17 @@ int huf_decompress(const char *src, const char *dst)
             goto done;
         }
 
-        out = fopen(dst, "wb");
+        rc = make_temp_path(dst, tmp, sizeof(tmp));
+        if (rc != DEC_OK) {
+            goto done;
+        }
+        tmp_created = 1;
+
+        out = fopen(tmp, "wb");
         if (out == NULL) {
             rc = DEC_EIO;
             goto done;
         }
-        out_created = 1;
 
         if (br_init(&br, in) != BIO_OK) {
             rc = DEC_EBADFMT;
@@ -317,12 +382,30 @@ int huf_decompress(const char *src, const char *dst)
         }
     }
 
-    if (fclose(out) != 0) {
+    if (out != NULL) {
+        if (fclose(out) != 0) {
+            out = NULL;
+            rc = DEC_EIO;
+            goto done;
+        }
         out = NULL;
+    }
+
+    if (md5_file(tmp, actual_md5) != MD5_OK) {
         rc = DEC_EIO;
         goto done;
     }
-    out = NULL;
+    if (memcmp(expected_md5, actual_md5, 16) != 0) {
+        rc = DEC_EMD5;
+        goto done;
+    }
+
+    rc = commit_output(tmp, dst);
+    if (rc != DEC_OK) {
+        goto done;
+    }
+    tmp_created = 0;
+    rc = DEC_OK;
 
 done:
     if (out != NULL) {
@@ -331,10 +414,19 @@ done:
     if (in != NULL) {
         fclose(in);
     }
-
-    if (rc != DEC_OK && out_created) {
-        remove(dst);
+    if (rc != DEC_OK && tmp_created) {
+        remove(tmp);
     }
-
     return rc;
+}
+
+int huf_decompress(const char *src, const char *dst)
+{
+    if (src == NULL || dst == NULL) {
+        return DEC_EINVAL;
+    }
+    if (strcmp(src, dst) == 0) {
+        return DEC_EINVAL;
+    }
+    return huf_decompress_body(src, dst);
 }
