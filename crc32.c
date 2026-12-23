@@ -1,6 +1,6 @@
 #include "crc32.h"
 #include <stdio.h>
-#define POLY 0xED888320u;
+#define POLY 0xEDB88320u
 
 // 建表
 static unsigned int table[256];
@@ -14,13 +14,13 @@ static void crc32_init_table(void)
         unsigned int c=i;
         for ( j = 0; j < 8; j++)
         {
-            if((c>>0)&1==1)
+            if(c&1u)
             {
                 c=(c>>1)^POLY;
             }
             else
             {
-                c>>1;
+                c>>=1;
             }
         }
         table[i]=c;
@@ -31,7 +31,7 @@ static void crc32_init_table(void)
 unsigned int crc32_update(unsigned int crc,const unsigned char*buf,size_t n)
 {
     size_t k;
-    if(table_ready=0)
+    if(table_ready==0)
     {
         crc32_init_table();
     }

@@ -21,13 +21,18 @@ int stats_count(const char *path,unsigned long long freq[SYM_CNT])
             freq[buf[i]]++;
         }
     }
+    if(ferror(fp))
+    {
+        fclose(fp);
+        return -1;
+    }
     fclose(fp);
     return 0;
 }
 
 int stats_nonzero(const unsigned long long freq[SYM_CNT])
 {
-    int i,cnt;
+    int i,cnt=0;
     for(i=0;i<SYM_CNT;i++)
     {
         if(freq[i]>0)
