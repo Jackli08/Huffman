@@ -1,0 +1,13 @@
+#ifndef CLI_H
+#define CLI_H
+
+#define MODE_COMPRESS 0
+#define MODE_DECOMRESS 1
+
+// 解析argv
+int cli_parse(int argc,char **argv,int *mode,const char **in,const char **out);
+
+// 打印用法
+void cli_usage(const char *prog);
+
+#endif
