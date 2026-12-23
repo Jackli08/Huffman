@@ -25,7 +25,7 @@
  *   16 字节定长头
  *     magic      2B   'H','F'（0x48 0x46）
  *     version    1B   0x01
- *     flags      1B   bit0=1 表示 STORED，其余位写 0
+ *     flags      1B   bit0=1 表示 STORED，= 0 表示静态，= 2 表示自适应
  *     orig_size  8B   原始长度
  *     crc32      4B   原始数据的 CRC-32（IEEE，0xEDB88320）
  *   flags.bit0=0（压缩）：头后依次为
@@ -35,6 +35,8 @@
  *   flags.bit0=1（STORED）：头后直接是 orig_size 字节原始数据，无 N 无表项
  *
  *   varint：每字节低 7 位装数据（低位组在前），最高位=1 表示还有后续字节
+ * 
+ *   文件末尾追加 16B 源文件 MD5 摘要
  *
  *   huf_compress 行为：全零频率或压缩版总大小 >= STORED 版时写 STORED；
  *   成功返回 HUF_OK；文件/内存失败返回 HUF_EIO。

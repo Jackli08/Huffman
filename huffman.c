@@ -1,7 +1,11 @@
-#include<stdio.h>
-#include<stdlib.h>
 #include "huffman.h"
 #include "bitio.h"
+#include "crc32.h"
+#include "md5.h"
+#include "stats.h"
+#include<stdio.h>
+#include<string.h>
+#include<stdlib.h>
 
 static int huf_less(int a, int b, const HufTree *t)  // 若 a < b 则返回 1
 {
@@ -165,48 +169,6 @@ int huf_gen_codes(HufTree *t)
     return HUF_OK;
 }
 
-static unsigned char *read_all(const char *path, unsigned long long *out_len)
-{
-    FILE *fp = fopen(path, "rb");
-    long sz;
-    unsigned char *buf;
-
-    if(fp == NULL){
-        return NULL;
-    }
-    fseek(fp, 0, SEEK_END);
-    sz = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    if(sz > 0){
-        buf = malloc((size_t)sz);
-        if(!buf){
-            fclose(fp);
-            return NULL;
-        }
-    }
-    else if(sz < 0){
-        fclose(fp);
-        return NULL;
-    }
-    else{
-        buf = malloc(1);
-        if(!buf){
-            fclose(fp);
-            return NULL;
-        }
-    }
-    if(fread(buf, 1, (size_t)sz, fp) != (size_t)sz){
-        free(buf);
-        fclose(fp);
-        return NULL;
-    }
-    else{
-        fclose(fp);
-        *out_len = sz;
-        return buf;
-    }
-}
-
 static int varint_len(unsigned long long v)     //返回 v 写成 varint 占用字节数
 {
     if(v == 0){
@@ -259,26 +221,25 @@ static void put_varint(FILE *fp, unsigned long long v)
 
 int huf_compress(const char *src, const char *dst)
 {
-    unsigned char *buf;
-    unsigned long long len, s;
+    unsigned long long s, total = 0, table = 0;
     unsigned long long freq[SYM_CNT] = {0};
+    unsigned char buf[8192], digest[16];
+    unsigned int crc = 0xFFFFFFFFu;
+    int r, N, stored;
+    FILE *in, *fp;
+    MD5Ctx md5;
+    size_t got;
+    HufTree t;
     
-    if(!src || !dst){
+    if(!src || !dst || strcmp(src, dst) == 0){
         return HUF_EINVAL;
     }
-
-    buf = read_all(src, &len);      // NOTE：等待分块统计，这里删！！
-    if(buf == NULL){
+    if(stats_count(src, freq) != 0){
         return HUF_EIO;
     }
-    for(s=0; s<len; s++){
-        freq[buf[s]] ++;
+    for(s=0; s<SYM_CNT; s++){
+        total += freq[s];
     }
-
-    HufTree t;
-    int r, N, stored;
-    unsigned long long table = 0;
-
     r = huf_build(freq, &t);
     N = 0;
     for(int i=0; i<SYM_CNT; i++){
@@ -293,29 +254,101 @@ int huf_compress(const char *src, const char *dst)
         bits = 0;
         r = huf_gen_codes(&t);
         if(r != HUF_OK){
-            free(buf);
             return HUF_EIO;
         }
         for(int i=0; i<SYM_CNT; i++){
             bits += freq[i] * (unsigned long long)t.code_len[i];
         }
         comp_size = 16 + 2 + table + (bits + 7) / 8;
-        stored_size = 16 + len;
+        stored_size = 16 + total;
         stored = comp_size >= stored_size;
     }
     else if(r == HUF_ENOSYM){
         stored = 1;
     }
     else{
-        free(buf);
         return HUF_EIO;
     }
-
-    FILE *fp = fopen(dst, "wb");
-    unsigned int crc = crc32(buf, len);
-
-    if(fp == NULL){
-        free(buf);
+    if((in = fopen(src, "rb")) == NULL){
+        return HUF_EIO;
+    }
+    if((fp = fopen(dst, "wb")) == NULL){
+        fclose(in);
+        return HUF_EIO;
+    }
+    
+    unsigned char zero[16] = {0};
+    BitWriter bw;
+    
+    if(fwrite(zero, 1, 16, fp) != 16){
+        fclose(fp);
+        fclose(in);
+        remove(dst);
+        return HUF_EIO;
+    }
+    md5_init(&md5);
+    if(stored){
+        while((got = fread(buf, 1, sizeof(buf), in))> 0){
+            if(fwrite(buf, 1, got, fp) != got){
+                fclose(fp);
+                fclose(in);
+                remove(dst);
+                return HUF_EIO;
+            }
+            crc = crc32_update(crc, buf, got);
+            md5_update(&md5, buf, got);
+        }
+        if(ferror(in)){
+            fclose(fp);
+            fclose(in);
+            remove(dst);
+            return HUF_EIO;
+        }
+    }
+    else{
+        put_u16le(fp, N);
+        for(s=0; s<SYM_CNT; s++){
+            if(freq[s] > 0){
+                fputc((int)s, fp);
+                put_varint(fp, freq[s]);
+            }
+        }
+        bw_init(&bw, fp);
+        while((got = fread(buf, 1, sizeof(buf), in)) > 0){
+            for(size_t i=0; i<got; i++){
+                unsigned char ch = buf[i];
+                for(int j=0; j<t.code_len[ch]; j++){
+                    unsigned int bit = (t.code[ch][j >> 3] >> (7 - (j & 7))) & 1;
+                    bw_put_bit(&bw, bit);
+                }
+            }
+            crc = crc32_update(crc, buf, got);
+            md5_update(&md5, buf, got);
+        }
+        if(ferror(in)){
+            fclose(fp);
+            fclose(in);
+            remove(dst);
+            return HUF_EIO;
+        }
+        if(bw_finish(&bw) != BIO_OK){
+            fclose(fp);
+            fclose(in);
+            remove(dst);
+            return HUF_EIO;
+        }
+    }
+    md5_final(&md5, digest);
+    if(fwrite(digest, 1, 16, fp) != 16){
+        fclose(fp);
+        fclose(in);
+        remove(dst);
+        return HUF_EIO;
+    }
+    if(fseek(fp, 0, SEEK_SET) != 0){
+        fclose(fp);
+        fclose(in);
+        remove(dst);
         return HUF_EIO;
     }
     fputc('H', fp);
@@ -327,38 +360,21 @@ int huf_compress(const char *src, const char *dst)
     else{
         fputc(0x00, fp);
     }
-    put_u64le(fp, len);
-    put_u32le(fp, crc);
-
-    if(stored){
-        fwrite(buf, 1, len, fp);
-    }
-    else{
-        put_u16le(fp, N);
-        for(s=0; s<SYM_CNT; s++){
-            if(freq[s] > 0){
-                fputc(s, fp);
-                put_varint(fp, freq[s]);
-            }
-        }
-        BitWriter bw;
-        bw_init(&bw, fp);
-        for(unsigned long long i=0; i<len; i++){
-            unsigned char ch = buf[i];
-            for(int j=0; j<t.code_len[ch]; j++){
-                unsigned int bit = (t.code[ch][j >> 3] >> (7 - (j & 7))) & 1;
-                bw_put_bit(&bw, bit);
-            }
-        }
-        bw_finish(&bw);
-    }
+    put_u64le(fp, total);
+    put_u32le(fp, ~crc);
+    
+    int rc = HUF_OK;
 
     if(ferror(fp)){
-        fclose(fp);
-        free(buf);
-        return HUF_EIO;
+        rc = HUF_EIO;
     }
-    fclose(fp);
-    free(buf);
-    return HUF_OK;
+    if(fclose(fp) != 0){
+        rc = HUF_EIO;
+    }
+    fclose(in);
+    if(rc != HUF_OK){
+        remove(dst);
+        return rc;
+    }
+    return rc;
 }

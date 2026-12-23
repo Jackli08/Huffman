@@ -1,5 +1,7 @@
 #include "adaptive.h"
 #include "bitio.h"
+#include "md5.h"
+#include "crc32.h"
 #include<string.h>
 
 static void swap(int *a, int *b)
@@ -364,14 +366,20 @@ int ahuf_compress(const char *src, const char *dst)
     unsigned char buf[8192];
     size_t got;
     unsigned long long total = 0;
+    MD5Ctx md5;
+    unsigned int crc = 0xFFFFFFFFu;
+    unsigned char digest[16];
     
     ahuf_init(&t);
+    md5_init(&md5);
     bw_init(&bw, out);
     while((got = fread(buf, 1, sizeof(buf), in)) > 0){
         for(size_t i=0; i<got; i++){
             ahuf_put_symbol(&t, buf[i], &bw);
         }
         total += (unsigned long long)got;
+        md5_update(&md5, buf, got);
+        crc = crc32_update(crc, buf, got);
     }
     if(ferror(in) != 0){
         fclose(out);
@@ -385,16 +393,25 @@ int ahuf_compress(const char *src, const char *dst)
         remove(dst);
         return HUF_EIO;
     }
+    md5_final(&md5, digest);
+    if(fwrite(digest, 1, 16, out) != 16){
+        fclose(out);
+        fclose(in);
+        remove(dst);
+        return HUF_EIO;
+    }
     
     unsigned char hdr[16];
     int rc = HUF_OK;
+    unsigned int c = ~crc;
     
     hdr[0] = 'H' ; hdr[1] = 'F';
     hdr[2] = 0x01 ; hdr[3] = 0x02;
     write_u64le(hdr + 4, total);
-    for(int i=12; i<16; i++){
-        hdr[i] = 0;     // 占位，等待 crc
-    }
+    hdr[12] = c & 0xFF;
+    hdr[13] = (c >> 8) & 0xFF;
+    hdr[14] = (c >> 16) & 0xFF;
+    hdr[15] = c >> 24;
     if(fseek(out, 0, SEEK_SET) != 0){
         fclose(out);
         fclose(in);
