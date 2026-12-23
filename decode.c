@@ -5,7 +5,7 @@
 #include "huffman.h"
 #include "bitio.h"
 #include "adaptive.h"
-#include "md5.h"
+#include "crc32.h"
 
 typedef struct {
     unsigned char flags;
@@ -234,29 +234,6 @@ static int make_temp_path(const char *dst, char *out, size_t cap)
     return DEC_OK;
 }
 
-static int read_tail_md5(FILE *fp, unsigned char md5[16])
-{
-    long end;
-
-    if (fseek(fp, 0, SEEK_END) != 0) {
-        return DEC_EIO;
-    }
-    end = ftell(fp);
-    if (end < 32) {
-        return DEC_EBADFMT;
-    }
-    if (fseek(fp, -16L, SEEK_END) != 0) {
-        return DEC_EIO;
-    }
-    if (fread(md5, 1, 16, fp) != 16) {
-        return ferror(fp) ? DEC_EIO : DEC_EBADFMT;
-    }
-    if (fseek(fp, 16L, SEEK_SET) != 0) {
-        return DEC_EIO;
-    }
-    return DEC_OK;
-}
-
 static int commit_output(const char *tmp, const char *dst)
 {
     (void)remove(dst);
@@ -266,13 +243,38 @@ static int commit_output(const char *tmp, const char *dst)
     return DEC_OK;
 }
 
+static int crc32_of_file(const char *path, unsigned int *out)
+{
+    FILE *fp = fopen(path, "rb");
+    unsigned char buf[8192];
+    unsigned int crc = 0xFFFFFFFFu;
+    size_t n;
+
+    if (fp == NULL) {
+        return DEC_EIO;
+    }
+
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        crc = crc32_update(crc, buf, n);
+    }
+    if (ferror(fp)) {
+        fclose(fp);
+        return DEC_EIO;
+    }
+    if (fclose(fp) != 0) {
+        return DEC_EIO;
+    }
+
+    *out = ~crc;
+    return DEC_OK;
+}
+
 static int huf_decompress_body(const char *src, const char *dst)
 {
     FILE *in = NULL;
     FILE *out = NULL;
     unsigned char hdr[16];
-    unsigned char expected_md5[16];
-    unsigned char actual_md5[16];
+    unsigned int actual_crc;
     HufHeader h;
     char tmp[DEC_TMP_PATH_MAX];
     int rc = DEC_OK;
@@ -298,11 +300,6 @@ static int huf_decompress_body(const char *src, const char *dst)
     h.flags = hdr[3];
     h.orig_size = read_u64le(hdr + 4);
     h.crc = read_u32le(hdr + 12);
-
-    rc = read_tail_md5(in, expected_md5);
-    if (rc != DEC_OK) {
-        goto done;
-    }
 
     if (h.flags == 0x02) {
         int arc;
@@ -391,12 +388,12 @@ static int huf_decompress_body(const char *src, const char *dst)
         out = NULL;
     }
 
-    if (md5_file(tmp, actual_md5) != MD5_OK) {
+    if (crc32_of_file(tmp, &actual_crc) != DEC_OK) {
         rc = DEC_EIO;
         goto done;
     }
-    if (memcmp(expected_md5, actual_md5, 16) != 0) {
-        rc = DEC_EMD5;
+    if (actual_crc != h.crc) {
+        rc = DEC_ECRC;
         goto done;
     }
 
