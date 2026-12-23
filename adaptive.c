@@ -1,6 +1,5 @@
 #include "adaptive.h"
 #include "bitio.h"
-#include "md5.h"
 #include "crc32.h"
 #include<string.h>
 
@@ -366,19 +365,15 @@ int ahuf_compress(const char *src, const char *dst)
     unsigned char buf[8192];
     size_t got;
     unsigned long long total = 0;
-    MD5Ctx md5;
     unsigned int crc = 0xFFFFFFFFu;
-    unsigned char digest[16];
     
     ahuf_init(&t);
-    md5_init(&md5);
     bw_init(&bw, out);
     while((got = fread(buf, 1, sizeof(buf), in)) > 0){
         for(size_t i=0; i<got; i++){
             ahuf_put_symbol(&t, buf[i], &bw);
         }
         total += (unsigned long long)got;
-        md5_update(&md5, buf, got);
         crc = crc32_update(crc, buf, got);
     }
     if(ferror(in) != 0){
@@ -388,13 +383,6 @@ int ahuf_compress(const char *src, const char *dst)
         return HUF_EIO;    
     }
     if(bw_finish(&bw) != BIO_OK){
-        fclose(out);
-        fclose(in);
-        remove(dst);
-        return HUF_EIO;
-    }
-    md5_final(&md5, digest);
-    if(fwrite(digest, 1, 16, out) != 16){
         fclose(out);
         fclose(in);
         remove(dst);

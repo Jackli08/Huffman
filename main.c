@@ -3,6 +3,23 @@
 #include "huffman.h"
 #include "decode.h"
 #include "adaptive.h"
+#include "md5.h"
+
+static void show_md5(const char *path)
+{
+    unsigned char d[16];
+    int i;
+
+    if(md5_file(path, d) != MD5_OK){
+        fprintf(stderr, "md5: cannot read %s\n", path);
+        return;
+    }
+    printf("md5: ");
+    for(i = 0; i < 16; i++){
+        printf("%02x", d[i]);
+    }
+    printf("\n");
+}
 
 int main(int argc, char **argv){
     int mode, rc;
@@ -23,10 +40,12 @@ int main(int argc, char **argv){
                 return 2;
             }
         }
+        show_md5(in);
     }
-    else if(mode == MODE_DECOMRESS){
+    else if(mode == MODE_DECOMPRESS){
         rc = huf_decompress(in, out);
         if(rc == DEC_OK){
+            show_md5(out);
             return 0;
         }
         else{
@@ -41,6 +60,23 @@ int main(int argc, char **argv){
                 return 3;
             }
         }
+    }
+    else if(mode == MODE_ADAPTIVE){
+        rc = ahuf_compress(in, out);
+        if(rc == HUF_OK){
+            show_md5(in);
+            return 0;
+        }
+        else{
+            fprintf(stderr, "compress failed (rc=%d)\n", rc);
+            if(rc == HUF_EINVAL){
+                return 1;
+            }
+            else{
+                return 2;
+            }
+        }
+
     }
     else{
         cli_usage(argv[0]);

@@ -1,7 +1,6 @@
 #include "huffman.h"
 #include "bitio.h"
 #include "crc32.h"
-#include "md5.h"
 #include "stats.h"
 #include<stdio.h>
 #include<string.h>
@@ -223,11 +222,10 @@ int huf_compress(const char *src, const char *dst)
 {
     unsigned long long s, total = 0, table = 0;
     unsigned long long freq[SYM_CNT] = {0};
-    unsigned char buf[8192], digest[16];
+    unsigned char buf[8192];
     unsigned int crc = 0xFFFFFFFFu;
     int r, N, stored;
     FILE *in, *fp;
-    MD5Ctx md5;
     size_t got;
     HufTree t;
     
@@ -286,7 +284,6 @@ int huf_compress(const char *src, const char *dst)
         remove(dst);
         return HUF_EIO;
     }
-    md5_init(&md5);
     if(stored){
         while((got = fread(buf, 1, sizeof(buf), in))> 0){
             if(fwrite(buf, 1, got, fp) != got){
@@ -296,7 +293,6 @@ int huf_compress(const char *src, const char *dst)
                 return HUF_EIO;
             }
             crc = crc32_update(crc, buf, got);
-            md5_update(&md5, buf, got);
         }
         if(ferror(in)){
             fclose(fp);
@@ -323,7 +319,6 @@ int huf_compress(const char *src, const char *dst)
                 }
             }
             crc = crc32_update(crc, buf, got);
-            md5_update(&md5, buf, got);
         }
         if(ferror(in)){
             fclose(fp);
@@ -337,13 +332,6 @@ int huf_compress(const char *src, const char *dst)
             remove(dst);
             return HUF_EIO;
         }
-    }
-    md5_final(&md5, digest);
-    if(fwrite(digest, 1, 16, fp) != 16){
-        fclose(fp);
-        fclose(in);
-        remove(dst);
-        return HUF_EIO;
     }
     if(fseek(fp, 0, SEEK_SET) != 0){
         fclose(fp);
