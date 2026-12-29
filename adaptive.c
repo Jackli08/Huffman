@@ -282,7 +282,7 @@ int ahuf_decompress(const char *src, const char *dst)
         return HUF_EINVAL;
     }
     
-    unsigned long long orig_size = read_u64le(hdr + 4);     // 缺 crc 校验
+    unsigned long long orig_size = read_u64le(hdr + 4);
     FILE *out = fopen(dst, "wb");
 
     if(out == NULL){
